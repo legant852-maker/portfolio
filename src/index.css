@@ -1,0 +1,128 @@
+@import "tailwindcss";
+
+html {
+  height: auto;
+  background-color: #070709;
+  color-scheme: dark;
+}
+
+.lenis.lenis-smooth {
+  scroll-behavior: auto !important;
+}
+
+.lenis.lenis-stopped {
+  overflow: hidden;
+}
+
+body {
+  background: #070709;
+  color: #f4f4f5;
+  font-family: "Familjen Grotesk", -apple-system, BlinkMacSystemFont, sans-serif;
+  overflow-x: hidden;
+}
+
+::selection {
+  background: #e11d48;
+  color: #fff;
+}
+
+.font-display {
+  font-family: "Big Shoulders Display", sans-serif;
+  font-weight: 900;
+  letter-spacing: -0.005em;
+}
+
+.font-mono {
+  font-family: "JetBrains Mono", monospace;
+}
+
+.text-outline {
+  color: transparent;
+  -webkit-text-stroke: 1.5px rgba(244, 244, 245, 0.85);
+}
+
+.hero-spot {
+  background:
+    radial-gradient(ellipse 60% 50% at 70% 35%, rgba(225, 29, 72, 0.14), transparent 70%),
+    radial-gradient(ellipse 50% 40% at 15% 80%, rgba(255, 255, 255, 0.05), transparent 70%);
+}
+
+.rec-dot {
+  animation: rec 1.2s steps(2, jump-none) infinite;
+  box-shadow: 0 0 12px rgba(225, 29, 72, 0.8);
+}
+
+@keyframes rec {
+  50% {
+    opacity: 0.15;
+  }
+}
+
+.marquee-track {
+  animation: marquee 60s linear infinite;
+}
+
+@keyframes marquee {
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+.justified {
+  --row-h: 210px;
+}
+
+@media (min-width: 640px) {
+  .justified {
+    --row-h: 300px;
+  }
+}
+
+@media (min-width: 1280px) {
+  .justified {
+    --row-h: 380px;
+  }
+}
+
+.justified.justified-few {
+  --row-h: 400px;
+}
+
+@media (min-width: 640px) {
+  .justified.justified-few {
+    --row-h: 560px;
+  }
+}
+
+@media (min-width: 768px) {
+  .cursor-none-desktop {
+    cursor: none;
+  }
+}
+
+.grain {
+  position: fixed;
+  inset: -50%;
+  z-index: 55;
+  pointer-events: none;
+  opacity: 0.045;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  animation: grain 1s steps(6) infinite;
+}
+
+@keyframes grain {
+  0% { transform: translate(0, 0); }
+  20% { transform: translate(-3%, 2%); }
+  40% { transform: translate(2%, -3%); }
+  60% { transform: translate(-2%, -1%); }
+  80% { transform: translate(3%, 3%); }
+  100% { transform: translate(0, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marquee-track,
+  .grain,
+  .rec-dot {
+    animation: none;
+  }
+}
