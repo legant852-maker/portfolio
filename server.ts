@@ -6,7 +6,6 @@ import fs from 'fs';
 import multer from 'multer';
 import path from 'path';
 import {promisify} from 'util';
-import {createServer as createViteServer} from 'vite';
 
 const execFileAsync = promisify(execFile);
 
@@ -130,6 +129,19 @@ const SEED_VIDEOS: StoredVideo[] = [
 
 function readVideos(): StoredVideo[] {
   if (!fs.existsSync(DB_PATH)) {
+    const distDb = path.join(ROOT, 'dist', 'storage', 'videos.json');
+    if (fs.existsSync(distDb)) {
+      try {
+        const rawDist = fs.readFileSync(distDb, 'utf8');
+        const parsedDist = JSON.parse(rawDist);
+        if (Array.isArray(parsedDist)) {
+          fs.writeFileSync(DB_PATH, JSON.stringify(parsedDist, null, 2));
+          return parsedDist.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        }
+      } catch {
+        // fall through to seed
+      }
+    }
     fs.writeFileSync(DB_PATH, JSON.stringify(SEED_VIDEOS, null, 2));
     return SEED_VIDEOS;
   }
@@ -251,64 +263,113 @@ async function probeMedia(filePath: string): Promise<{
   }
 }
 
-async function normalizeToPlayableMp4(
-  inputPath: string,
-  outputPath: string,
+async function optimizeVideoInBackground(
+  videoId: string,
+  inputAbs: string,
   ext: string,
-  videoCodec: string,
-  audioCodec: string
-): Promise<boolean> {
+  probe: {
+    width: number;
+    height: number;
+    duration: number;
+    videoCodec: string;
+    audioCodec: string;
+  } | null
+) {
   try {
-    const fileSize = fs.existsSync(inputPath) ? fs.statSync(inputPath).size : 0;
-    const isSmallMp4H264 =
+    const fileSize = fs.existsSync(inputAbs) ? fs.statSync(inputAbs).size : 0;
+    const w = probe?.width || 0;
+    const h = probe?.height || 0;
+    const maxDim = Math.max(w, h);
+    const isBrowserReadySmall =
       fileSize > 0 &&
-      fileSize <= 8 * 1024 * 1024 &&
+      fileSize <= 18 * 1024 * 1024 &&
+      maxDim <= 1920 &&
       ext === '.mp4' &&
-      videoCodec === 'h264' &&
-      (!audioCodec || audioCodec === 'aac' || audioCodec === 'mp3');
-    const args = isSmallMp4H264
-      ? [
-          '-y',
-          '-loglevel',
-          'error',
-          '-i',
-          inputPath,
-          '-c',
-          'copy',
-          '-movflags',
-          '+faststart',
-          outputPath,
-        ]
-      : [
-          '-y',
-          '-loglevel',
-          'error',
-          '-i',
-          inputPath,
-          '-c:v',
-          'libx264',
-          '-preset',
-          'veryfast',
-          '-crf',
-          '23',
-          '-maxrate',
-          '4500k',
-          '-bufsize',
-          '9000k',
-          '-pix_fmt',
-          'yuv420p',
-          '-movflags',
-          '+faststart',
-          '-c:a',
-          'aac',
-          '-b:a',
-          '128k',
-          outputPath,
-        ];
-    await execFileAsync('ffmpeg', args, {timeout: 180000});
-    return fs.existsSync(outputPath) && fs.statSync(outputPath).size > 0;
+      probe?.videoCodec === 'h264' &&
+      (!probe?.audioCodec ||
+        probe.audioCodec === 'aac' ||
+        probe.audioCodec === 'mp3');
+
+    const optRel = `storage/uploads/${videoId}_opt.mp4`;
+    const optAbs = path.join(ROOT, optRel);
+
+    let args: string[];
+    if (isBrowserReadySmall) {
+      args = [
+        '-y',
+        '-loglevel',
+        'error',
+        '-i',
+        inputAbs,
+        '-c',
+        'copy',
+        '-movflags',
+        '+faststart',
+        optAbs,
+      ];
+    } else {
+      const scaleFilter =
+        w > h
+          ? "scale='min(1920,iw)':-2:flags=lanczos"
+          : "scale='min(1080,iw)':-2:flags=lanczos";
+      args = [
+        '-y',
+        '-loglevel',
+        'error',
+        '-i',
+        inputAbs,
+        '-vf',
+        scaleFilter,
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '22',
+        '-maxrate',
+        '5000k',
+        '-bufsize',
+        '10000k',
+        '-pix_fmt',
+        'yuv420p',
+        '-movflags',
+        '+faststart',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '128k',
+        optAbs,
+      ];
+    }
+
+    await execFileAsync('ffmpeg', args, {timeout: 300000});
+    if (!fs.existsSync(optAbs) || fs.statSync(optAbs).size === 0) return;
+
+    const finalRel = `storage/uploads/${videoId}.mp4`;
+    const finalAbs = path.join(ROOT, finalRel);
+    const optProbe = await probeMedia(optAbs);
+
+    fs.renameSync(optAbs, finalAbs);
+    if (inputAbs !== finalAbs && fs.existsSync(inputAbs)) {
+      fs.unlinkSync(inputAbs);
+    }
+
+    const list = readVideos();
+    const idx = list.findIndex((v) => v.id === videoId);
+    if (idx !== -1) {
+      list[idx] = {
+        ...list[idx],
+        video_file: finalRel,
+        content_type: 'video/mp4',
+        width: optProbe?.width || list[idx].width,
+        height: optProbe?.height || list[idx].height,
+        duration: optProbe?.duration || list[idx].duration,
+      };
+      writeVideos(list);
+    }
   } catch {
-    return false;
+    const optAbs = path.join(ROOT, `storage/uploads/${videoId}_opt.mp4`);
+    if (fs.existsSync(optAbs)) fs.unlinkSync(optAbs);
   }
 }
 
@@ -331,6 +392,8 @@ async function extractPosterFrame(
         videoPath,
         '-frames:v',
         '1',
+        '-vf',
+        "scale='min(720,iw)':-2",
         '-q:v',
         '3',
         posterPath,
@@ -507,7 +570,7 @@ async function startServer() {
     }
   );
 
-  // Admin: finalize upload
+  // Admin: finalize upload immediately and optimize in background
   app.post(
     '/api/admin/uploads/:uploadId/complete',
     requireAuth,
@@ -526,32 +589,11 @@ async function startServer() {
       const ext = ['.mp4', '.mov', '.webm', '.m4v', '.mkv', '.avi'].includes(rawExt)
         ? rawExt
         : '.mp4';
-      const rawRel = `storage/uploads/${id}_raw${ext}`;
-      const rawAbs = path.join(ROOT, rawRel);
-      fs.renameSync(tmpFile, rawAbs);
+      const activeRelVideo = `storage/uploads/${id}${ext}`;
+      const activeAbsVideo = path.join(ROOT, activeRelVideo);
+      fs.renameSync(tmpFile, activeAbsVideo);
 
-      // Probe & transcode/faststart to browser-ready H.264/AAC MP4
-      const probe = await probeMedia(rawAbs);
-      const finalRel = `storage/uploads/${id}.mp4`;
-      const finalAbs = path.join(ROOT, finalRel);
-      const converted = await normalizeToPlayableMp4(
-        rawAbs,
-        finalAbs,
-        ext,
-        probe?.videoCodec || '',
-        probe?.audioCodec || ''
-      );
-
-      let activeRelVideo = finalRel;
-      let activeContentType = 'video/mp4';
-      if (converted) {
-        if (fs.existsSync(rawAbs)) fs.unlinkSync(rawAbs);
-      } else {
-        const fallbackRel = `storage/uploads/${id}${ext}`;
-        fs.renameSync(rawAbs, path.join(ROOT, fallbackRel));
-        activeRelVideo = fallbackRel;
-        activeContentType = String(req.body?.content_type || 'video/mp4');
-      }
+      const probe = await probeMedia(activeAbsVideo);
 
       let relPoster = '';
       let hasPoster = false;
@@ -562,7 +604,7 @@ async function startServer() {
       } else {
         const autoPosterRel = `storage/uploads/${id}.jpg`;
         const autoOk = await extractPosterFrame(
-          path.join(ROOT, activeRelVideo),
+          activeAbsVideo,
           path.join(ROOT, autoPosterRel),
           probe?.duration || Number(req.body?.duration) || 1
         );
@@ -596,13 +638,21 @@ async function startServer() {
         has_poster: hasPoster,
         video_file: activeRelVideo,
         poster_file: relPoster,
-        content_type: activeContentType,
+        content_type:
+          ext === '.webm'
+            ? 'video/webm'
+            : ext === '.mov'
+              ? 'video/quicktime'
+              : String(req.body?.content_type || 'video/mp4'),
         created_at: new Date().toISOString(),
       };
 
       const nextList = [item, ...updated];
       writeVideos(nextList);
       res.json(toPublicVideo(item));
+
+      // Optimize/faststart in background so large 4K/6K uploads never block HTTP completion
+      void optimizeVideoInBackground(id, activeAbsVideo, ext, probe);
     }
   );
 
@@ -677,6 +727,7 @@ async function startServer() {
 
   // Vite dev middleware or production static assets
   if (process.env.NODE_ENV !== 'production') {
+    const {createServer: createViteServer} = await import('vite');
     const vite = await createViteServer({
       server: {middlewareMode: true},
       appType: 'spa',
