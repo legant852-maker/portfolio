@@ -2,8 +2,12 @@ import type {AdminUser, VideoItem} from '../types';
 
 export const API = '/api';
 
-export const streamUrl = (id: string) => `${API}/videos/${id}/stream`;
-export const posterUrl = (id: string) => `${API}/videos/${id}/poster`;
+const urlOverrides = new Map<string, {stream?: string; poster?: string}>();
+
+export const streamUrl = (id: string) =>
+  urlOverrides.get(id)?.stream || `${API}/videos/${id}/stream`;
+export const posterUrl = (id: string) =>
+  urlOverrides.get(id)?.poster || `${API}/videos/${id}/poster`;
 
 export const getToken = () => localStorage.getItem('itz_token');
 export const setToken = (t: string | null) =>
@@ -14,15 +18,110 @@ export const authHeaders = (): Record<string, string> => {
   return token ? {Authorization: `Bearer ${token}`} : {};
 };
 
+function registerOverrides(items: VideoItem[]) {
+  for (const item of items) {
+    if (item.stream_url || item.poster_url) {
+      urlOverrides.set(item.id, {
+        stream: item.stream_url,
+        poster: item.poster_url,
+      });
+    }
+  }
+}
+
+async function fetchStaticFallbackVideos(): Promise<VideoItem[]> {
+  const results: VideoItem[] = [];
+  const seen = new Set<string>();
+
+  try {
+    const metaRes = await fetch('/storage/drive-meta.json');
+    if (metaRes.ok) {
+      const meta = (await metaRes.json()) as Record<
+        string,
+        {
+          title?: string;
+          category?: string;
+          width?: number;
+          height?: number;
+          duration?: number;
+          orientation?: 'vertical' | 'horizontal';
+        }
+      >;
+      if (meta && typeof meta === 'object') {
+        Object.entries(meta).forEach(([id, info], idx) => {
+          seen.add(id);
+          const item: VideoItem = {
+            id,
+            title: info.title || 'WORK',
+            category: info.category || 'EDITED BY ITZAYUSH',
+            client: '',
+            orientation: info.orientation || 'vertical',
+            width: info.width || 1080,
+            height: info.height || 1920,
+            duration: info.duration || 0,
+            order: idx,
+            has_poster: true,
+            created_at: new Date().toISOString(),
+            stream_url: `/storage/drive-cache/${id}.mp4`,
+            poster_url: `/storage/drive-cache/${id}.jpg`,
+          };
+          results.push(item);
+        });
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    const localRes = await fetch('/storage/videos.json');
+    if (localRes.ok) {
+      const localList = await localRes.json();
+      if (Array.isArray(localList)) {
+        for (const v of localList) {
+          if (!v?.id || seen.has(v.id)) continue;
+          seen.add(v.id);
+          results.push({
+            id: v.id,
+            title: v.title || 'Untitled Cut',
+            category: v.category || 'Reel',
+            client: v.client || '',
+            orientation: v.orientation || 'vertical',
+            width: v.width || 1080,
+            height: v.height || 1920,
+            duration: v.duration || 0,
+            order: results.length,
+            has_poster: Boolean(v.has_poster),
+            created_at: v.created_at || new Date().toISOString(),
+            stream_url: v.video_file ? `/${String(v.video_file).replace(/^\/+/, '')}` : undefined,
+            poster_url: v.poster_file ? `/${String(v.poster_file).replace(/^\/+/, '')}` : undefined,
+          });
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  registerOverrides(results);
+  return results;
+}
+
 export async function fetchVideos(): Promise<VideoItem[]> {
   try {
     const res = await fetch(`${API}/videos`);
-    if (!res.ok) return [];
-    const data = await res.json();
-    return Array.isArray(data) ? data : [];
+    const ct = res.headers.get('content-type') || '';
+    if (res.ok && ct.includes('application/json')) {
+      const data = await res.json();
+      if (Array.isArray(data)) {
+        registerOverrides(data);
+        return data;
+      }
+    }
   } catch {
-    return [];
+    // Fall back to bundled static catalog when deployed on static hosting
   }
+  return fetchStaticFallbackVideos();
 }
 
 export async function loginAdmin(

@@ -10,6 +10,8 @@ export interface VideoItem {
   order: number;
   has_poster: boolean;
   created_at: string;
+  stream_url?: string;
+  poster_url?: string;
 }
 
 export interface AdminUser {

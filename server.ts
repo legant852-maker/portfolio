@@ -51,10 +51,13 @@ interface StoredVideo {
 }
 
 interface DriveMeta {
+  title?: string;
+  category?: string;
   width: number;
   height: number;
   duration: number;
   orientation: 'vertical' | 'horizontal';
+  cached?: boolean;
 }
 
 interface DriveEntry {
@@ -318,10 +321,13 @@ async function cacheDriveVideoInBackground(entry: DriveEntry) {
         const height = finalProbe?.height || probe?.height || 1920;
         const duration = finalProbe?.duration || probe?.duration || 0;
         meta[entry.id] = {
+          title: entry.title,
+          category: entry.folderName || 'EDITED BY ITZAYUSH',
           width,
           height,
           duration,
           orientation: width > height ? 'horizontal' : 'vertical',
+          cached: true,
         };
         writeDriveMeta(meta);
 
