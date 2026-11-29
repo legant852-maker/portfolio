@@ -1,5 +1,5 @@
 import {useEffect, useState} from 'react';
-import {Link, useParams} from 'react-router-dom';
+import {useParams} from 'react-router-dom';
 import {fetchVideos} from '../lib/api';
 import {SmoothScroll} from '../components/SmoothScroll';
 import {Header} from '../components/Header';
@@ -49,16 +49,7 @@ export default function Home() {
             <span className="flex items-center gap-3">
               <LogoMark className="w-5 h-5 text-white" /> ITZAYUSH
             </span>
-            <div className="flex items-center gap-6">
-              <Link
-                to="/admin"
-                className="hover:text-white transition-colors"
-                data-testid="footer-admin-link"
-              >
-                BACKSTAGE
-              </Link>
-              <span className="tabular-nums">© {new Date().getFullYear()}</span>
-            </div>
+            <span className="tabular-nums">© {new Date().getFullYear()}</span>
           </div>
         </footer>
 

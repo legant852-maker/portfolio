@@ -1,5 +1,4 @@
 import {useEffect, useState} from 'react';
-import {Link} from 'react-router-dom';
 import {motion} from 'motion/react';
 import {Wordmark} from './Logo';
 import {scrollToId} from './SmoothScroll';
@@ -60,22 +59,9 @@ export const Header = ({count}: {count: number}) => (
         >
           Contact
         </button>
-        <Link
-          to="/admin"
-          data-testid="nav-admin-link"
-          className="font-mono text-xs tracking-[0.2em] uppercase text-zinc-400 hover:text-white transition-colors whitespace-nowrap shrink-0"
-        >
-          Upload Cut
-        </Link>
       </nav>
 
       <div className="flex items-center gap-3 shrink-0">
-        <Link
-          to="/admin"
-          className="md:hidden font-mono text-[11px] tracking-[0.18em] uppercase text-zinc-300 hover:text-white px-2.5 py-2 whitespace-nowrap shrink-0"
-        >
-          Upload
-        </Link>
         <button
           onClick={() => scrollToId('work')}
           data-testid="nav-work-tab"
