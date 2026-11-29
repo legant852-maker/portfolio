@@ -5,6 +5,7 @@ import express, {type NextFunction, type Request, type Response} from 'express';
 import fs from 'fs';
 import multer from 'multer';
 import path from 'path';
+import {Readable} from 'stream';
 import {promisify} from 'util';
 
 const execFileAsync = promisify(execFile);
@@ -16,16 +17,21 @@ const ROOT = process.cwd();
 const STORAGE_DIR = path.join(ROOT, 'storage');
 const SEED_DIR = path.join(STORAGE_DIR, 'seed');
 const UPLOADS_DIR = path.join(STORAGE_DIR, 'uploads');
+const DRIVE_CACHE_DIR = path.join(STORAGE_DIR, 'drive-cache');
 const TMP_DIR = path.join(STORAGE_DIR, 'tmp');
 const DB_PATH = path.join(STORAGE_DIR, 'videos.json');
+const DRIVE_META_PATH = path.join(STORAGE_DIR, 'drive-meta.json');
 
 fs.mkdirSync(SEED_DIR, {recursive: true});
 fs.mkdirSync(UPLOADS_DIR, {recursive: true});
+fs.mkdirSync(DRIVE_CACHE_DIR, {recursive: true});
 fs.mkdirSync(TMP_DIR, {recursive: true});
 
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'ayush@itzayush.com';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'itzayush2026';
 const ADMIN_SECRET = process.env.ADMIN_SECRET || 'itzayush-studio-secret-2026';
+const DRIVE_FOLDER_ID =
+  process.env.DRIVE_FOLDER_ID || '1Pgx2baUuj5GGZpoGdUY7ezLhqLpWOckh';
 
 interface StoredVideo {
   id: string;
@@ -44,88 +50,56 @@ interface StoredVideo {
   created_at: string;
 }
 
-const SEED_VIDEOS: StoredVideo[] = [
-  {
-    id: 'e304a817-794c-4198-a7d8-cfcdcc08961e',
-    title: 'Mafia Lucky',
-    category: 'Minecraft Shorts',
-    client: '',
-    orientation: 'vertical',
-    width: 720,
-    height: 1280,
-    duration: 12.0,
-    order: 0,
-    has_poster: true,
-    video_file: 'storage/seed/mafia-lucky.mp4',
-    poster_file: 'src/assets/images/cut_mafia_lucky_1795942369711.jpg',
-    content_type: 'video/mp4',
-    created_at: '2026-11-29T08:41:21.863782+00:00',
-  },
-  {
-    id: 'b8f12c90-4a1e-4d52-9c3a-1182f4e9012b',
-    title: 'Night Drift',
-    category: 'Reel',
-    client: 'Midnight Run',
-    orientation: 'vertical',
-    width: 720,
-    height: 1280,
-    duration: 10.0,
-    order: 1,
-    has_poster: true,
-    video_file: 'storage/seed/night-drift.mp4',
-    poster_file: 'src/assets/images/cut_night_drift_1795942369435.jpg',
-    content_type: 'video/mp4',
-    created_at: '2026-11-28T18:20:00.000000+00:00',
-  },
-  {
-    id: 'c4a9103f-712d-4f88-8b20-9a77e12d45c1',
-    title: 'Velvet Pulse',
-    category: 'Music Video',
-    client: 'Kairo',
-    orientation: 'horizontal',
-    width: 1280,
-    height: 720,
-    duration: 14.0,
-    order: 2,
-    has_poster: true,
-    video_file: 'storage/seed/velvet-pulse.mp4',
-    poster_file: 'src/assets/images/cut_velvet_pulse_1795942369593.jpg',
-    content_type: 'video/mp4',
-    created_at: '2026-11-26T14:10:00.000000+00:00',
-  },
-  {
-    id: 'd9e28a11-50c3-4b99-a2f4-6e31c7b8809f',
-    title: 'Monolith Chronograph',
-    category: 'Commercial',
-    client: 'Aethelred',
-    orientation: 'horizontal',
-    width: 1280,
-    height: 720,
-    duration: 10.0,
-    order: 3,
-    has_poster: true,
-    video_file: 'storage/seed/monolith-ad.mp4',
-    poster_file: 'src/assets/images/cut_monolith_ad_1795942368984.jpg',
-    content_type: 'video/mp4',
-    created_at: '2026-11-24T11:05:00.000000+00:00',
-  },
-  {
-    id: 'f1930d72-88b4-4e11-9d07-3c55a8f12e04',
-    title: 'After Hours',
-    category: 'Short Film',
-    client: 'Studio Cut',
-    orientation: 'vertical',
-    width: 720,
-    height: 1280,
-    duration: 12.0,
-    order: 4,
-    has_poster: true,
-    video_file: 'storage/seed/after-hours.mp4',
-    poster_file: 'src/assets/images/cut_after_hours_1795942369481.jpg',
-    content_type: 'video/mp4',
-    created_at: '2026-11-20T09:30:00.000000+00:00',
-  },
-];
+interface DriveMeta {
+  width: number;
+  height: number;
+  duration: number;
+  orientation: 'vertical' | 'horizontal';
+}
+
+interface DriveEntry {
+  id: string;
+  title: string;
+  filename: string;
+  thumbUrl: string;
+  folderName: string;
+}
+
+const VIDEO_EXT_RE = /\.(mp4|mov|webm|m4v|mkv|avi)$/i;
+
+let driveCache: {
+  fetchedAt: number;
+  folderName: string;
+  entries: DriveEntry[];
+} = {
+  fetchedAt: 0,
+  folderName: 'EDITED BY ITZAYUSH',
+  entries: [],
+};
+
+const cachingDriveIds = new Set<string>();
+
+function readDriveMeta(): Record<string, DriveMeta> {
+  const candidates = [
+    DRIVE_META_PATH,
+    path.join(ROOT, 'dist', 'storage', 'drive-meta.json'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+        if (parsed && typeof parsed === 'object') return parsed;
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return {};
+}
+
+function writeDriveMeta(meta: Record<string, DriveMeta>) {
+  fs.writeFileSync(DRIVE_META_PATH, JSON.stringify(meta, null, 2));
+}
 
 function readVideos(): StoredVideo[] {
   if (!fs.existsSync(DB_PATH)) {
@@ -139,11 +113,11 @@ function readVideos(): StoredVideo[] {
           return parsedDist.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
         }
       } catch {
-        // fall through to seed
+        // ignore
       }
     }
-    fs.writeFileSync(DB_PATH, JSON.stringify(SEED_VIDEOS, null, 2));
-    return SEED_VIDEOS;
+    fs.writeFileSync(DB_PATH, JSON.stringify([], null, 2));
+    return [];
   }
   try {
     const raw = fs.readFileSync(DB_PATH, 'utf8');
@@ -152,10 +126,9 @@ function readVideos(): StoredVideo[] {
       return parsed.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     }
   } catch {
-    // ignore corrupt read and re-seed
+    // ignore corrupt read
   }
-  fs.writeFileSync(DB_PATH, JSON.stringify(SEED_VIDEOS, null, 2));
-  return SEED_VIDEOS;
+  return [];
 }
 
 function writeVideos(list: StoredVideo[]) {
@@ -184,6 +157,185 @@ function toPublicVideo(v: StoredVideo) {
     has_poster: v.has_poster,
     created_at: v.created_at,
   };
+}
+
+function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .trim();
+}
+
+async function getDriveEntries(force = false): Promise<{
+  folderName: string;
+  entries: DriveEntry[];
+}> {
+  const now = Date.now();
+  if (!force && driveCache.entries.length > 0 && now - driveCache.fetchedAt < 30000) {
+    return {folderName: driveCache.folderName, entries: driveCache.entries};
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(
+      `https://drive.google.com/embeddedfolderview?id=${DRIVE_FOLDER_ID}#list`,
+      {
+        headers: {'User-Agent': 'Mozilla/5.0'},
+        signal: controller.signal,
+      }
+    );
+    clearTimeout(timer);
+    if (res.ok) {
+      const html = await res.text();
+      const titleMatch = /<title>(.*?)<\/title>/i.exec(html);
+      const folderName = titleMatch
+        ? decodeHtmlEntities(titleMatch[1]) || 'EDITED BY ITZAYUSH'
+        : 'EDITED BY ITZAYUSH';
+
+      const entries: DriveEntry[] = [];
+      const entryRe =
+        /<div class="flip-entry" id="entry-([a-zA-Z0-9_-]+)"[\s\S]*?<div class="flip-entry-thumb"><img src="([^"]*)"[\s\S]*?<div class="flip-entry-title">([\s\S]*?)<\/div>/g;
+      let m: RegExpExecArray | null;
+      while ((m = entryRe.exec(html)) !== null) {
+        const id = m[1];
+        const thumbUrl = decodeHtmlEntities(m[2] || '');
+        const filename = decodeHtmlEntities(m[3] || '');
+        const entryHtml = m[0];
+        const isVideo =
+          VIDEO_EXT_RE.test(filename) || entryHtml.includes('type/video/');
+        if (!isVideo) continue;
+        const cleanTitle = filename.replace(VIDEO_EXT_RE, '').trim() || filename;
+        entries.push({
+          id,
+          title: cleanTitle,
+          filename,
+          thumbUrl,
+          folderName,
+        });
+      }
+
+      if (entries.length > 0) {
+        driveCache = {fetchedAt: now, folderName, entries};
+        for (const e of entries) {
+          const cachedVideo = resolveAsset(`storage/drive-cache/${e.id}.mp4`);
+          if (!fs.existsSync(cachedVideo)) {
+            void cacheDriveVideoInBackground(e);
+          }
+        }
+        return {folderName, entries};
+      }
+    }
+  } catch {
+    // Fall back to existing cache or known drive-meta
+  }
+
+  if (driveCache.entries.length > 0) {
+    return {folderName: driveCache.folderName, entries: driveCache.entries};
+  }
+
+  // Fallback from local drive-meta.json if offline
+  const meta = readDriveMeta();
+  const fallbackEntries: DriveEntry[] = Object.keys(meta).map((id) => ({
+    id,
+    title: id === '1tVSoRmP8gdx9U63EZOuwiBYl8PLkhqaU' ? 'WORK' : 'Cut',
+    filename: 'WORK.mp4',
+    thumbUrl: '',
+    folderName: 'EDITED BY ITZAYUSH',
+  }));
+  return {folderName: 'EDITED BY ITZAYUSH', entries: fallbackEntries};
+}
+
+async function cacheDriveVideoInBackground(entry: DriveEntry) {
+  if (cachingDriveIds.has(entry.id)) return;
+  cachingDriveIds.add(entry.id);
+  const rawPath = path.join(DRIVE_CACHE_DIR, `${entry.id}_raw.mp4`);
+  const optPath = path.join(DRIVE_CACHE_DIR, `${entry.id}_opt.mp4`);
+  const finalPath = path.join(DRIVE_CACHE_DIR, `${entry.id}.mp4`);
+  const posterPath = path.join(DRIVE_CACHE_DIR, `${entry.id}.jpg`);
+
+  try {
+    if (!fs.existsSync(finalPath)) {
+      const downloadUrl = `https://drive.usercontent.google.com/download?id=${entry.id}&export=download&confirm=t`;
+      const res = await fetch(downloadUrl, {headers: {'User-Agent': 'Mozilla/5.0'}});
+      if (res.ok && res.body) {
+        const arrBuf = await res.arrayBuffer();
+        fs.writeFileSync(rawPath, Buffer.from(arrBuf));
+        const probe = await probeMedia(rawPath);
+        const w = probe?.width || 1080;
+        const h = probe?.height || 1920;
+        const scaleFilter =
+          w > h
+            ? "scale='min(1920,iw)':-2:flags=lanczos"
+            : "scale='min(1080,iw)':-2:flags=lanczos";
+
+        await execFileAsync(
+          'ffmpeg',
+          [
+            '-y',
+            '-loglevel',
+            'error',
+            '-i',
+            rawPath,
+            '-vf',
+            scaleFilter,
+            '-c:v',
+            'libx264',
+            '-preset',
+            'veryfast',
+            '-crf',
+            '22',
+            '-maxrate',
+            '5000k',
+            '-bufsize',
+            '10000k',
+            '-pix_fmt',
+            'yuv420p',
+            '-movflags',
+            '+faststart',
+            '-c:a',
+            'aac',
+            '-b:a',
+            '128k',
+            optPath,
+          ],
+          {timeout: 300000}
+        );
+
+        if (fs.existsSync(optPath) && fs.statSync(optPath).size > 0) {
+          fs.renameSync(optPath, finalPath);
+          if (fs.existsSync(rawPath)) fs.unlinkSync(rawPath);
+        } else if (fs.existsSync(rawPath)) {
+          fs.renameSync(rawPath, finalPath);
+        }
+
+        const finalProbe = await probeMedia(finalPath);
+        const meta = readDriveMeta();
+        const width = finalProbe?.width || probe?.width || 1080;
+        const height = finalProbe?.height || probe?.height || 1920;
+        const duration = finalProbe?.duration || probe?.duration || 0;
+        meta[entry.id] = {
+          width,
+          height,
+          duration,
+          orientation: width > height ? 'horizontal' : 'vertical',
+        };
+        writeDriveMeta(meta);
+
+        if (!fs.existsSync(posterPath)) {
+          await extractPosterFrame(finalPath, posterPath, duration || 1);
+        }
+      }
+    }
+  } catch {
+    if (fs.existsSync(rawPath)) fs.unlinkSync(rawPath);
+    if (fs.existsSync(optPath)) fs.unlinkSync(optPath);
+  } finally {
+    cachingDriveIds.delete(entry.id);
+  }
 }
 
 function signToken(email: string): string {
@@ -406,6 +558,88 @@ async function extractPosterFrame(
   }
 }
 
+function streamLocalFileWithRange(
+  abs: string,
+  contentType: string,
+  req: Request,
+  res: Response
+) {
+  const stat = fs.statSync(abs);
+  const total = stat.size;
+  const range = req.headers.range;
+  const MAX_CHUNK = 4 * 1024 * 1024;
+
+  if (range) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+    if (!match) {
+      res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+      return;
+    }
+    let start: number;
+    let end: number;
+    if (match[1] === '' && match[2] !== '') {
+      const suffixLen = parseInt(match[2], 10);
+      start = Math.max(0, total - suffixLen);
+      end = total - 1;
+    } else {
+      start = parseInt(match[1], 10);
+      const requestedEnd = match[2]
+        ? Math.min(parseInt(match[2], 10), total - 1)
+        : total - 1;
+      end = Math.min(requestedEnd, start + MAX_CHUNK - 1);
+    }
+    if (Number.isNaN(start) || Number.isNaN(end) || start >= total || end < start) {
+      res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+      return;
+    }
+    const chunkSize = end - start + 1;
+    res.writeHead(206, {
+      'Content-Range': `bytes ${start}-${end}/${total}`,
+      'Accept-Ranges': 'bytes',
+      'Content-Length': chunkSize,
+      'Content-Type': contentType,
+      'Cache-Control': 'public, max-age=3600',
+    });
+    const stream = fs.createReadStream(abs, {start, end});
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.end();
+    });
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+  } else if (total > MAX_CHUNK) {
+    const end = MAX_CHUNK - 1;
+    res.writeHead(206, {
+      'Content-Range': `bytes 0-${end}/${total}`,
+      'Accept-Ranges': 'bytes',
+      'Content-Length': MAX_CHUNK,
+      'Content-Type': contentType,
+      'Cache-Control': 'public, max-age=3600',
+    });
+    const stream = fs.createReadStream(abs, {start: 0, end});
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.end();
+    });
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+  } else {
+    res.writeHead(200, {
+      'Accept-Ranges': 'bytes',
+      'Content-Length': total,
+      'Content-Type': contentType,
+      'Cache-Control': 'public, max-age=3600',
+    });
+    const stream = fs.createReadStream(abs);
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.end();
+    });
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+  }
+}
+
 const uploadMem = multer({
   storage: multer.memoryStorage(),
   limits: {fileSize: 20 * 1024 * 1024},
@@ -414,6 +648,9 @@ const uploadMem = multer({
 async function startServer() {
   const app = express();
   app.use(express.json({limit: '10mb'}));
+
+  // Warm Drive folder listing on boot
+  void getDriveEntries(true);
 
   // Auth routes
   app.post('/api/auth/login', (req, res) => {
@@ -432,115 +669,175 @@ async function startServer() {
     res.json({email: user?.email || ADMIN_EMAIL, name: 'ITZAYUSH'});
   });
 
-  // Public video catalog
-  app.get('/api/videos', (_req, res) => {
-    const videos = readVideos().map(toPublicVideo);
-    res.json(videos);
+  // Public video catalog: Google Drive folder + local uploads
+  app.get('/api/videos', async (_req, res) => {
+    const [{folderName, entries}, localVideos] = await Promise.all([
+      getDriveEntries(),
+      Promise.resolve(readVideos()),
+    ]);
+    const metaMap = readDriveMeta();
+
+    const driveVideos = entries.map((e, idx) => {
+      const m = metaMap[e.id];
+      return {
+        id: e.id,
+        title: e.title,
+        category: folderName || 'Edited by Itzayush',
+        client: '',
+        orientation: m?.orientation || ('vertical' as const),
+        width: m?.width || 1080,
+        height: m?.height || 1920,
+        duration: m?.duration || 0,
+        order: idx,
+        has_poster: true,
+        created_at: new Date().toISOString(),
+      };
+    });
+
+    const localMapped = localVideos.map((v, idx) => ({
+      ...toPublicVideo(v),
+      order: driveVideos.length + idx,
+    }));
+
+    res.json([...driveVideos, ...localMapped]);
   });
 
-  // Poster thumbnail
-  app.get('/api/videos/:id/poster', (req, res) => {
-    const video = readVideos().find((v) => v.id === req.params.id);
-    if (!video || !video.has_poster || !video.poster_file) {
-      res.status(404).end();
-      return;
-    }
-    const abs = resolveAsset(video.poster_file);
-    if (!fs.existsSync(abs)) {
-      res.status(404).end();
-      return;
-    }
-    res.setHeader('Cache-Control', 'public, max-age=3600');
-    res.sendFile(abs);
+  // Drive folder info
+  app.get('/api/drive/folder', async (_req, res) => {
+    const {folderName, entries} = await getDriveEntries();
+    res.json({
+      folderId: DRIVE_FOLDER_ID,
+      folderUrl: `https://drive.google.com/drive/folders/${DRIVE_FOLDER_ID}`,
+      folderName,
+      count: entries.length,
+    });
   });
 
-  // HTTP 206 Byte-Range streaming
-  app.get('/api/videos/:id/stream', (req, res) => {
-    const video = readVideos().find((v) => v.id === req.params.id);
-    if (!video) {
+  // Poster thumbnail (Drive cache / Drive proxy / local upload)
+  app.get('/api/videos/:id/poster', async (req, res) => {
+    const id = req.params.id;
+    const localVideo = readVideos().find((v) => v.id === id);
+    if (localVideo) {
+      if (!localVideo.has_poster || !localVideo.poster_file) {
+        res.status(404).end();
+        return;
+      }
+      const abs = resolveAsset(localVideo.poster_file);
+      if (!fs.existsSync(abs)) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.sendFile(abs);
+      return;
+    }
+
+    const cachedPoster = resolveAsset(`storage/drive-cache/${id}.jpg`);
+    if (fs.existsSync(cachedPoster)) {
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.sendFile(cachedPoster);
+      return;
+    }
+
+    // Fetch thumbnail from Google Drive and cache locally
+    try {
+      const {entries} = await getDriveEntries();
+      const entry = entries.find((e) => e.id === id);
+      const thumbUrl =
+        entry?.thumbUrl || `https://drive.google.com/thumbnail?id=${id}&sz=w1000`;
+      const imgRes = await fetch(thumbUrl, {headers: {'User-Agent': 'Mozilla/5.0'}});
+      if (imgRes.ok) {
+        const buf = Buffer.from(await imgRes.arrayBuffer());
+        const outAbs = path.join(DRIVE_CACHE_DIR, `${id}.jpg`);
+        fs.writeFileSync(outAbs, buf);
+        res.setHeader('Content-Type', imgRes.headers.get('content-type') || 'image/jpeg');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        res.send(buf);
+        return;
+      }
+    } catch {
+      // ignore
+    }
+    res.status(404).end();
+  });
+
+  // HTTP 206 Byte-Range streaming (local file, cached Drive file, or live Drive Range proxy)
+  app.get('/api/videos/:id/stream', async (req, res) => {
+    const id = req.params.id;
+    const localVideo = readVideos().find((v) => v.id === id);
+    if (localVideo) {
+      const abs = resolveAsset(localVideo.video_file);
+      if (!fs.existsSync(abs)) {
+        res.status(404).json({detail: 'Video media file missing'});
+        return;
+      }
+      streamLocalFileWithRange(
+        abs,
+        localVideo.content_type || 'video/mp4',
+        req,
+        res
+      );
+      return;
+    }
+
+    const cachedDrive = resolveAsset(`storage/drive-cache/${id}.mp4`);
+    if (fs.existsSync(cachedDrive)) {
+      streamLocalFileWithRange(cachedDrive, 'video/mp4', req, res);
+      return;
+    }
+
+    // Not yet cached locally — proxy requested 4MB range directly from Drive while caching in background
+    const {entries} = await getDriveEntries();
+    const entry = entries.find((e) => e.id === id);
+    if (!entry) {
       res.status(404).json({detail: 'Video not found'});
       return;
     }
-    const abs = resolveAsset(video.video_file);
-    if (!fs.existsSync(abs)) {
-      res.status(404).json({detail: 'Video media file missing'});
-      return;
-    }
+    void cacheDriveVideoInBackground(entry);
 
-    const stat = fs.statSync(abs);
-    const total = stat.size;
-    const contentType = video.content_type || 'video/mp4';
-    const range = req.headers.range;
-    const MAX_CHUNK = 4 * 1024 * 1024; // 4 MB cap keeps every chunk well under Cloud Run 32 MB proxy limit
+    try {
+      const MAX_CHUNK = 4 * 1024 * 1024;
+      const rangeHeader = req.headers.range;
+      let upstreamRange = `bytes=0-${MAX_CHUNK - 1}`;
+      if (rangeHeader) {
+        const m = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader.trim());
+        if (m) {
+          const start = parseInt(m[1], 10);
+          const reqEnd = m[2] ? parseInt(m[2], 10) : start + MAX_CHUNK - 1;
+          const cappedEnd = Math.min(reqEnd, start + MAX_CHUNK - 1);
+          upstreamRange = `bytes=${start}-${cappedEnd}`;
+        }
+      }
 
-    if (range) {
-      const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
-      if (!match) {
-        res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+      const upstream = await fetch(
+        `https://drive.usercontent.google.com/download?id=${id}&export=download&confirm=t`,
+        {
+          headers: {
+            Range: upstreamRange,
+            'User-Agent': 'Mozilla/5.0',
+          },
+        }
+      );
+
+      if (!upstream.ok || !upstream.body) {
+        res.status(upstream.status || 502).end();
         return;
       }
-      let start: number;
-      let end: number;
-      if (match[1] === '' && match[2] !== '') {
-        const suffixLen = parseInt(match[2], 10);
-        start = Math.max(0, total - suffixLen);
-        end = total - 1;
-      } else {
-        start = parseInt(match[1], 10);
-        const requestedEnd = match[2]
-          ? Math.min(parseInt(match[2], 10), total - 1)
-          : total - 1;
-        end = Math.min(requestedEnd, start + MAX_CHUNK - 1);
-      }
-      if (Number.isNaN(start) || Number.isNaN(end) || start >= total || end < start) {
-        res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
-        return;
-      }
-      const chunkSize = end - start + 1;
-      res.writeHead(206, {
-        'Content-Range': `bytes ${start}-${end}/${total}`,
+
+      const headers: Record<string, string> = {
+        'Content-Type': upstream.headers.get('content-type') || 'video/mp4',
         'Accept-Ranges': 'bytes',
-        'Content-Length': chunkSize,
-        'Content-Type': contentType,
         'Cache-Control': 'public, max-age=3600',
-      });
-      const stream = fs.createReadStream(abs, {start, end});
-      stream.on('error', () => {
-        if (!res.headersSent) res.status(500).end();
-        else res.end();
-      });
-      res.on('close', () => stream.destroy());
-      stream.pipe(res);
-    } else if (total > MAX_CHUNK) {
-      const end = MAX_CHUNK - 1;
-      res.writeHead(206, {
-        'Content-Range': `bytes 0-${end}/${total}`,
-        'Accept-Ranges': 'bytes',
-        'Content-Length': MAX_CHUNK,
-        'Content-Type': contentType,
-        'Cache-Control': 'public, max-age=3600',
-      });
-      const stream = fs.createReadStream(abs, {start: 0, end});
-      stream.on('error', () => {
-        if (!res.headersSent) res.status(500).end();
-        else res.end();
-      });
-      res.on('close', () => stream.destroy());
-      stream.pipe(res);
-    } else {
-      res.writeHead(200, {
-        'Accept-Ranges': 'bytes',
-        'Content-Length': total,
-        'Content-Type': contentType,
-        'Cache-Control': 'public, max-age=3600',
-      });
-      const stream = fs.createReadStream(abs);
-      stream.on('error', () => {
-        if (!res.headersSent) res.status(500).end();
-        else res.end();
-      });
-      res.on('close', () => stream.destroy());
-      stream.pipe(res);
+      };
+      const cr = upstream.headers.get('content-range');
+      const cl = upstream.headers.get('content-length');
+      if (cr) headers['Content-Range'] = cr;
+      if (cl) headers['Content-Length'] = cl;
+
+      res.writeHead(upstream.status, headers);
+      Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]).pipe(res);
+    } catch {
+      if (!res.headersSent) res.status(502).json({detail: 'Drive stream error'});
     }
   });
 
@@ -651,7 +948,6 @@ async function startServer() {
       writeVideos(nextList);
       res.json(toPublicVideo(item));
 
-      // Optimize/faststart in background so large 4K/6K uploads never block HTTP completion
       void optimizeVideoInBackground(id, activeAbsVideo, ext, probe);
     }
   );

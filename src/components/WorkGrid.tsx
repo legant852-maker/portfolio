@@ -115,8 +115,18 @@ export const WorkGrid = ({
         className="flex flex-col lg:flex-row lg:items-end justify-between gap-8 mb-12 sm:mb-16"
       >
         <div>
-          <div className="font-mono text-xs tracking-[0.25em] text-zinc-400 mb-4">
-            ( INDEX )
+          <div className="flex items-center gap-3 font-mono text-xs tracking-[0.25em] text-zinc-400 mb-4">
+            <span>( INDEX )</span>
+            <span aria-hidden="true">·</span>
+            <a
+              href="https://drive.google.com/drive/folders/1Pgx2baUuj5GGZpoGdUY7ezLhqLpWOckh?usp=drive_link"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-white transition-colors"
+              data-testid="work-drive-folder-link"
+            >
+              EDITED BY ITZAYUSH
+            </a>
           </div>
           <h2 className="font-display text-7xl sm:text-8xl lg:text-9xl text-white leading-[0.85]">
             WORK
