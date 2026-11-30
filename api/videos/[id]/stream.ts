@@ -1,6 +1,6 @@
+import fs from 'fs';
 import type {IncomingMessage, ServerResponse} from 'http';
-import {Readable} from 'stream';
-import {getDriveMeta} from '../../_lib/drive';
+import path from 'path';
 
 interface VercelRequest extends IncomingMessage {
   query?: Record<string, string | string[] | undefined>;
@@ -14,6 +14,46 @@ function extractId(req: VercelRequest): string {
   return m ? m[1] : '';
 }
 
+async function isCachedOnCdn(
+  id: string,
+  headers: Record<string, string | string[] | undefined>
+): Promise<boolean> {
+  const root = process.cwd();
+  const diskPaths = [
+    path.join(root, 'storage', 'drive-meta.json'),
+    path.join(root, 'dist', 'storage', 'drive-meta.json'),
+  ];
+  for (const p of diskPaths) {
+    if (fs.existsSync(p)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+        if (parsed?.[id]?.cached) return true;
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const rawHost = headers['x-forwarded-host'] || headers.host;
+  const host = Array.isArray(rawHost) ? rawHost[0] : rawHost;
+  if (!host) return false;
+  const rawProto = headers['x-forwarded-proto'];
+  const proto =
+    (Array.isArray(rawProto) ? rawProto[0] : rawProto) ||
+    (host.startsWith('localhost') || host.startsWith('127.') ? 'http' : 'https');
+
+  try {
+    const res = await fetch(`${proto}://${host}/storage/drive-meta.json`);
+    if (res.ok) {
+      const parsed = await res.json();
+      return Boolean(parsed?.[id]?.cached);
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
 export default async function handler(req: VercelRequest, res: ServerResponse) {
   const id = extractId(req);
   if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
@@ -22,8 +62,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     return;
   }
 
-  const meta = await getDriveMeta(req.headers);
-  if (meta[id]?.cached) {
+  if (await isCachedOnCdn(id, req.headers)) {
     res.statusCode = 302;
     res.setHeader('Location', `/storage/drive-cache/${id}.mp4`);
     res.setHeader('Cache-Control', 'public, max-age=3600');
@@ -32,7 +71,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
   }
 
   try {
-    const MAX_CHUNK = 3 * 1024 * 1024;
+    const MAX_CHUNK = 2 * 1024 * 1024;
     const rangeHeader =
       typeof req.headers.range === 'string' ? req.headers.range : undefined;
     let upstreamRange = `bytes=0-${MAX_CHUNK - 1}`;
@@ -56,26 +95,24 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       }
     );
 
-    if (!upstream.ok || !upstream.body) {
+    if (!upstream.ok) {
       res.statusCode = upstream.status || 502;
       res.end();
       return;
     }
 
-    const headers: Record<string, string> = {
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    const headers: Record<string, string | number> = {
       'Content-Type': upstream.headers.get('content-type') || 'video/mp4',
       'Accept-Ranges': 'bytes',
+      'Content-Length': buf.length,
       'Cache-Control': 'public, max-age=3600',
     };
     const cr = upstream.headers.get('content-range');
-    const cl = upstream.headers.get('content-length');
     if (cr) headers['Content-Range'] = cr;
-    if (cl) headers['Content-Length'] = cl;
 
     res.writeHead(upstream.status, headers);
-    Readable.fromWeb(
-      upstream.body as Parameters<typeof Readable.fromWeb>[0]
-    ).pipe(res);
+    res.end(buf);
   } catch {
     if (!res.headersSent) {
       res.statusCode = 502;

@@ -31,7 +31,9 @@ export default defineConfig(() => {
             fs.cpSync(srcStorage, distStorage, {
               recursive: true,
               force: true,
-              filter: (src) => !src.includes(`${path.sep}tmp`),
+              filter: (src) =>
+                !src.includes(`${path.sep}tmp`) &&
+                !/_(raw|opt)\.[^/\\]+$/.test(src),
             });
           }
         },
